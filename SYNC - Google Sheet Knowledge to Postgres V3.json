@@ -1,0 +1,999 @@
+{
+  "name": "SYNC - Google Sheet Knowledge to Postgres V3",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '04_Chính sách';\nconst DEFAULT_PREFIX = 'POL';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        -96
+      ],
+      "id": "266868c8-13b4-42ff-acf9-efbb6a87899b",
+      "name": "Normalize Knowledge Rows - 04_Chính sách"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1121824634,
+          "mode": "list",
+          "cachedResultName": "03_FAQ",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=1121824634"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:K"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        -288
+      ],
+      "id": "a5283729-cdb6-4db3-af23-b2e1ae1a5574",
+      "name": "03_FAQ",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 765335089,
+          "mode": "list",
+          "cachedResultName": "04_Chính sách",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=765335089"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:I"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        -96
+      ],
+      "id": "6527704a-e09e-43e1-b5a1-92f6bf102b9d",
+      "name": "04_Chính sách",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '03_FAQ';\nconst DEFAULT_PREFIX = 'FAQ';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        -288
+      ],
+      "id": "f0ea3b14-7f6c-482a-a0e5-bb2d722fcd39",
+      "name": "Normalize Knowledge Rows - 03_FAQ"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 521073919,
+          "mode": "list",
+          "cachedResultName": "02_Thông số kỹ thuật",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=521073919"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:M"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        -464
+      ],
+      "id": "6c193d5f-8f3d-4a22-8cc7-2e4eb3dbabfb",
+      "name": "02_Thông số kỹ thuật",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '02_Thông số kỹ thuật';\nconst DEFAULT_PREFIX = 'SPEC';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        -464
+      ],
+      "id": "22f47f64-6326-4e87-ac40-82030bb127d8",
+      "name": "Normalize Knowledge Rows - 02_Thông số kỹ thuật"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 478676425,
+          "mode": "list",
+          "cachedResultName": "01_Sản phẩm",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=478676425"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:N"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        -624
+      ],
+      "id": "af9e9d2d-5033-4f6f-b402-c00fd3f2ba1e",
+      "name": "01_Sản phẩm",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '01_Sản phẩm';\nconst DEFAULT_PREFIX = 'PROD';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        -624
+      ],
+      "id": "f928e6fc-45d5-47a1-9a33-697de4c952b8",
+      "name": "Normalize Knowledge Rows - 01_Sản phẩm"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        96
+      ],
+      "id": "e1224c53-8459-4cb0-a51d-7a100e521401",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.zl_product_sources_v3 (\n  product_key,\n  product_name,\n  source_url,\n  catalog_url,\n  priority,\n  active\n)\nVALUES (\n  '{{ String($json.product_key || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.title || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.source_url || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.catalog_url || \"\").replace(/'/g, \"''\") }}',\n  {{ Number($json.priority || 80) }},\n  true\n)\nON CONFLICT (product_key)\nDO UPDATE SET\n  product_name = EXCLUDED.product_name,\n  source_url = COALESCE(NULLIF(EXCLUDED.source_url, ''), public.zl_product_sources_v3.source_url),\n  catalog_url = COALESCE(NULLIF(EXCLUDED.catalog_url, ''), public.zl_product_sources_v3.catalog_url),\n  priority = EXCLUDED.priority,\n  active = true;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        416,
+        -624
+      ],
+      "id": "da7b2d84-71c8-408d-a8c8-8b2a48834744",
+      "name": "Upsert Product Sources Catalog URL V3",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 591663567,
+          "mode": "list",
+          "cachedResultName": "05_So sánh",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=591663567"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:I"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        96
+      ],
+      "id": "3dc43dc2-d3e6-46fe-8ddc-e8145ebe4993",
+      "name": "05_So sánh",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '05_So sánh';\nconst DEFAULT_PREFIX = 'CMP';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        96
+      ],
+      "id": "fe978a00-02be-4ea9-83ce-b6ac6ad394fc",
+      "name": "Normalize Knowledge Rows - 05_So sánh"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 144183604,
+          "mode": "list",
+          "cachedResultName": "06_Khuyến mãi",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=144183604"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:L"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        256
+      ],
+      "id": "e931bf4d-6363-4ec1-a60f-980576a54d50",
+      "name": "06_Khuyến mãi",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '06_Khuyến mãi';\nconst items = $input.all();\n\nfunction clean(value) {\n  return String(value ?? '').replace(/\\s+/g, ' ').trim();\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    const v = clean(row[key]);\n    if (v && v !== '-') return v;\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => key !== 'row_number' && clean(value) && clean(value) !== '-')\n    .map(([key, value]) => `${key}: ${clean(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n  for (const [key, value] of Object.entries(row)) {\n    const v = clean(value);\n    if (!v) continue;\n    if (\n      key.toLowerCase().includes('link') ||\n      v.includes('http://') ||\n      v.includes('https://')\n    ) {\n      links[key] = v;\n    }\n  }\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction priorityFromStatus(status) {\n  const s = clean(status).toLowerCase();\n  if (s.includes('đang chạy')) return 90;\n  if (s.includes('sắp')) return 70;\n  if (s.includes('hết')) return 20;\n  return 70;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const id = pick(row, ['ID', 'id']);\n  const programName = pick(row, ['Tên chương trình']);\n  const productKey = pick(row, ['Mã SP áp dụng']);\n  const status = pick(row, ['Trạng thái (tự tính)', 'Trạng thái']);\n  const note = pick(row, ['Ghi chú']);\n  const links = extractLinks(row);\n  const fullContent = buildFullContent(row);\n\n  if (!id) return;\n  if (id.includes('...')) return;\n  if (!/^PRM-\\d+$/i.test(id)) return;\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category: 'Khuyến mãi',\n      title: programName || id,\n      content: fullContent,\n      keywords: `${id} ${programName} ${productKey} ${fullContent} khuyến mãi ưu đãi giảm giá tặng kèm combo`,\n      applies_to: productKey || 'Tất cả',\n      status: status || 'Đang chạy',\n      priority: priorityFromStatus(status),\n      source_url: firstLink(links),\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        256
+      ],
+      "id": "d219fe03-3495-4a9e-9371-4210e72b0337",
+      "name": "Normalize Knowledge Rows - 06_Khuyến mãi"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 158047847,
+          "mode": "list",
+          "cachedResultName": "07_Sự kiện",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=158047847"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:M"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        448
+      ],
+      "id": "67141e93-d2e7-4cd5-936e-21f31691b76f",
+      "name": "07_Sự kiện",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '07_Sự kiện';\nconst DEFAULT_PREFIX = 'EVT';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        448
+      ],
+      "id": "3693f9fe-aa2f-4494-8903-9286c3a91fc9",
+      "name": "Normalize Knowledge Rows - 07_Sự kiện"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 543375999,
+          "mode": "list",
+          "cachedResultName": "08_Các bài đăng mạng xã hội",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=543375999"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:L"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        640
+      ],
+      "id": "31be9f74-30e8-4bd4-b01e-c5c9b6271a87",
+      "name": "08_Các bài đăng mạng xã hội",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '08_Các bài đăng mạng xã hội';\nconst items = $input.all();\n\nfunction clean(value) {\n  return String(value ?? '').replace(/\\s+/g, ' ').trim();\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    const v = clean(row[key]);\n    if (v && v !== '-') return v;\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => key !== 'row_number' && clean(value) && clean(value) !== '-')\n    .map(([key, value]) => `${key}: ${clean(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n  for (const [key, value] of Object.entries(row)) {\n    const v = clean(value);\n    if (!v) continue;\n    if (\n      key.toLowerCase().includes('link') ||\n      v.includes('http://') ||\n      v.includes('https://')\n    ) {\n      links[key] = v;\n    }\n  }\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const id = pick(row, ['ID', 'id']);\n  const contentType = pick(row, ['Loại nội dung']);\n  const productType = pick(row, ['Loại Sản Phẩm', 'Loại sản phẩm']);\n  const postTitle = pick(row, ['Tiêu đề bài đăng']);\n  const productKey = pick(row, ['Mã SP liên quan']);\n  const status = pick(row, ['Trạng thái']);\n  const note = pick(row, ['Ghi chú']);\n  const links = extractLinks(row);\n  const fullContent = buildFullContent(row);\n\n  if (!id) return;\n  if (id.includes('...')) return;\n  if (!/^SOC-\\d+$/i.test(id)) return;\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category: `Bài đăng social - ${contentType || productType || 'Khác'}`,\n      title: postTitle || id,\n      content: fullContent,\n      keywords: `${id} ${postTitle} ${productKey} ${productType} ${contentType} ${fullContent} bài đăng social facebook instagram tiktok website`,\n      applies_to: productKey || productType || 'Tất cả',\n      status: status || 'Đang dùng',\n      priority: 70,\n      source_url: firstLink(links),\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        640
+      ],
+      "id": "76cebe92-eaad-4a46-ab12-3808deac81bd",
+      "name": "Normalize Knowledge Rows - 08_Các bài đăng mạng xã hội"
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '09_Các ca lâm sàng';\nconst DEFAULT_PREFIX = 'BA';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        864
+      ],
+      "id": "fcec2a3a-84bc-4a62-92bb-bf9efa659d92",
+      "name": "Normalize Knowledge Rows - 09_Các ca lâm sàng"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1333607961,
+          "mode": "list",
+          "cachedResultName": "09_Các ca lâm sàng",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=1333607961"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:J"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        864
+      ],
+      "id": "28d34914-3e53-45a3-aa33-e48adfea3bfc",
+      "name": "09_Các ca lâm sàng",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 559253770,
+          "mode": "list",
+          "cachedResultName": "10_Liên hệ",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=559253770"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:K"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        1056
+      ],
+      "id": "329c7715-54a7-466c-b0ab-3c98385e9d02",
+      "name": "10_Liên hệ",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 557134004,
+          "mode": "list",
+          "cachedResultName": "11_Quy tắc",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/13JdOAwCdjc6IDoperrCnnkJOQFuW1U9Xd6tPh8Z9glA/edit#gid=557134004"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRangeA1",
+              "range": "A2:G"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        1232
+      ],
+      "id": "611a0a84-4d72-4e8a-9791-703e2904cc6e",
+      "name": "11_Quy tắc",
+      "credentials": {
+        "googleApi": {
+          "id": "2mdczZhS65RoXxaT",
+          "name": "APIs_Service_Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '11_Quy tắc';\nconst items = $input.all();\n\nfunction clean(value) {\n  return String(value ?? '').replace(/\\s+/g, ' ').trim();\n}\n\nfunction getColumns(row) {\n  const keys = Object.keys(row).filter(k => k !== 'row_number');\n  return keys.map(k => clean(row[k]));\n}\n\nfunction buildFullContentFromCols(cols) {\n  const labels = [\n    'ID',\n    'Tình huống/Từ khóa kích hoạt',\n    'Hành động chatbot',\n    'Tin nhắn chuyển tiếp gửi khách',\n    'Chuyển cho ai',\n    'Mức độ ưu tiên',\n    'Ghi chú',\n  ];\n\n  return cols\n    .map((value, index) => {\n      if (!value || value === '-') return '';\n      return `${labels[index] || `Cột ${index + 1}`}: ${value}`;\n    })\n    .filter(Boolean)\n    .join('\\n');\n}\n\nfunction priorityScore(value) {\n  const raw = clean(value).toLowerCase();\n  if (raw.includes('khẩn')) return 100;\n  if (raw.includes('cao')) return 90;\n  if (raw.includes('trung')) return 60;\n  if (raw.includes('thấp')) return 30;\n  return 80;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n  const cols = getColumns(row);\n\n  const id = clean(cols[0]);\n  const trigger = clean(cols[1]);\n  const botAction = clean(cols[2]);\n  const handoffMessage = clean(cols[3]);\n  const handoffTo = clean(cols[4]);\n  const priority = clean(cols[5]);\n  const note = clean(cols[6]);\n\n  if (!id) return;\n  if (id.toLowerCase() === 'id') return;\n  if (id.includes('...')) return;\n  if (!/^ESC-\\d+$/i.test(id)) return;\n\n  const fullContent = buildFullContentFromCols(cols);\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: '',\n      category: 'Quy tắc escalation',\n      title: trigger || id,\n      content: fullContent,\n      keywords: `${id} ${trigger} ${botAction} ${handoffMessage} ${handoffTo} ${priority} escalation chuyển tư vấn viên chuyển bác sĩ chuyển sale pháp lý phản ứng sau tiêm khiếu nại`,\n      applies_to: handoffTo || 'Tất cả',\n      status: 'Hiệu lực',\n      priority: priorityScore(priority),\n      source_url: '',\n      note,\n      raw_data: {\n        id,\n        trigger,\n        botAction,\n        handoffMessage,\n        handoffTo,\n        priority,\n        note,\n        original_row: row,\n      },\n      links: {},\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        1232
+      ],
+      "id": "af502e87-bde0-41ca-bfdb-d1c011e32afd",
+      "name": "Normalize Knowledge Rows - 11_Quy tắc"
+    },
+    {
+      "parameters": {
+        "jsCode": "const SOURCE_SHEET = '10_Liên hệ';\nconst DEFAULT_PREFIX = 'CON';\n\nconst items = $input.all();\n\nfunction cleanValue(value) {\n  return String(value ?? '')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction isEmptyLike(value) {\n  const v = cleanValue(value).toLowerCase();\n  return !v || v === '-' || v === 'null' || v === 'undefined';\n}\n\nfunction pick(row, keys) {\n  for (const key of keys) {\n    if (row[key] !== undefined && row[key] !== null && !isEmptyLike(row[key])) {\n      return cleanValue(row[key]);\n    }\n  }\n  return '';\n}\n\nfunction buildFullContent(row) {\n  return Object.entries(row)\n    .filter(([key, value]) => {\n      if (key === 'row_number') return false;\n      if (isEmptyLike(value)) return false;\n      return true;\n    })\n    .map(([key, value]) => `${key}: ${cleanValue(value)}`)\n    .join('\\n');\n}\n\nfunction extractLinks(row) {\n  const links = {};\n\n  for (const [key, value] of Object.entries(row)) {\n    const v = cleanValue(value);\n    if (!v) continue;\n\n    const keyLower = key.toLowerCase();\n\n    const isLinkField =\n      keyLower.includes('link') ||\n      keyLower.includes('url') ||\n      v.includes('http://') ||\n      v.includes('https://') ||\n      v.includes('drive.google.com');\n\n    if (isLinkField) {\n      links[key] = v;\n    }\n  }\n\n  return links;\n}\n\nfunction firstLink(links) {\n  return Object.values(links || {}).find(Boolean) || '';\n}\n\nfunction getProductKey(row) {\n  return pick(row, [\n    'Mã SP',\n    'Mã SP liên quan',\n    'Mã SP áp dụng',\n    'Mã SP sử dụng',\n    'Sản phẩm liên quan',\n    'product_key',\n  ]);\n}\n\nfunction getTitle(row, id) {\n  return pick(row, [\n    'Tên sản phẩm',\n    'TÊN SP',\n    'Tên SP',\n    'Tiêu đề',\n    'Tiêu đề bài đăng',\n    'Tên chương trình',\n    'Tên sự kiện',\n    'Tên chi nhánh/Phòng ban',\n    'Mô tả case (chatbot mô tả)',\n    'Câu hỏi (mẫu khách hỏi)',\n    'Tình huống/Từ khóa kích hoạt',\n  ]) || id;\n}\n\nfunction getCategory(row) {\n  return pick(row, [\n    'Loại',\n    'Loại nội dung',\n    'Loại Sản Phẩm',\n    'Nhóm câu hỏi',\n    'Loại chính sách',\n    'Loại ưu đãi',\n  ]) || SOURCE_SHEET;\n}\n\nfunction getStatus(row) {\n  return pick(row, [\n    'Trạng thái',\n    'Trạng thái (tự tính)',\n    'Chatbot tự trả lời?',\n  ]) || 'Hiệu lực';\n}\n\nfunction getNote(row) {\n  return pick(row, ['Ghi chú', 'note']);\n}\n\nfunction shouldSkipRow(row, id, fullContent) {\n  if (!fullContent) return true;\n\n  // Bỏ dòng mẫu/hướng dẫn\n  if (id && id.includes('...')) return true;\n\n  const lower = fullContent.toLowerCase();\n\n  if (\n    lower.includes('yyyy-mm-dd') ||\n    lower.includes('mô tả đầy đủ') ||\n    lower.includes('tên chính sách') ||\n    lower.includes('tên chương trình') ||\n    lower.includes('tiêu đề bài') ||\n    lower.includes('link đầy đủ') ||\n    lower.includes('mã sp từ sheet') ||\n    lower.includes('chỉ dùng case đã có giấy đồng ý') ||\n    lower.includes('sheet quan trọng nhất')\n  ) {\n    return true;\n  }\n\n  return false;\n}\n\nfunction makeKnowledgeId(row, index, id) {\n  if (id && !id.includes('...')) return id;\n\n  const rowNo = row.row_number || index + 3;\n  return `${DEFAULT_PREFIX}-AUTO-${String(rowNo).padStart(3, '0')}`;\n}\n\nfunction priorityBySheet(sourceSheet) {\n  if (sourceSheet.includes('01_')) return 95;\n  if (sourceSheet.includes('02_')) return 90;\n  if (sourceSheet.includes('03_')) return 92;\n  if (sourceSheet.includes('04_')) return 88;\n  if (sourceSheet.includes('10_')) return 90;\n  if (sourceSheet.includes('11_')) return 100;\n  if (sourceSheet.includes('09_')) return 75;\n  if (sourceSheet.includes('08_')) return 70;\n  return 60;\n}\n\nconst output = [];\n\nitems.forEach((item, index) => {\n  const row = item.json;\n\n  const rawId = pick(row, ['ID', 'id']);\n  const fullContent = buildFullContent(row);\n\n  if (shouldSkipRow(row, rawId, fullContent)) return;\n\n  const id = makeKnowledgeId(row, index, rawId);\n  const productKey = getProductKey(row);\n  const title = getTitle(row, id);\n  const category = getCategory(row);\n  const status = getStatus(row);\n  const note = getNote(row);\n  const links = extractLinks(row);\n  const sourceUrl = firstLink(links);\n\n  const keywords = [\n    id,\n    productKey,\n    title,\n    category,\n    fullContent,\n  ].filter(Boolean).join(' ');\n\n  output.push({\n    json: {\n      knowledge_id: id,\n      source_sheet: SOURCE_SHEET,\n      row_index: row.row_number || index + 3,\n      product_key: productKey,\n      category,\n      title,\n      content: fullContent,\n      keywords,\n      applies_to: pick(row, ['Áp dụng cho', 'Đối tượng', 'Đối tượng tham dự']) || productKey || 'Tất cả',\n      status,\n      priority: priorityBySheet(SOURCE_SHEET),\n      source_url: sourceUrl,\n      note,\n      raw_data: row,\n      links,\n    },\n  });\n});\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        1056
+      ],
+      "id": "53044cfa-5ac3-4d47-be4f-7431aa90718c",
+      "name": "Normalize Knowledge Rows - 10_Liên hệ"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.zl_knowledge_base_v3 (\n  knowledge_id,\n  source_sheet,\n  row_index,\n  product_key,\n  category,\n  title,\n  content,\n  customer_answer,\n  keywords,\n  applies_to,\n  status,\n  priority,\n  source_url,\n  note,\n  raw_data,\n  links,\n  answer_payload,\n  updated_at\n)\nVALUES (\n  '{{ String($json.knowledge_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.source_sheet || \"\").replace(/'/g, \"''\") }}',\n  {{ Number($json.row_index || 0) }},\n  '{{ String($json.product_key || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.category || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.title || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.content || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.customer_answer || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.keywords || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.applies_to || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.status || \"\").replace(/'/g, \"''\") }}',\n  {{ Number($json.priority || 50) }},\n  '{{ String($json.source_url || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.note || \"\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($json.raw_data || {}).replace(/'/g, \"''\") }}'::jsonb,\n  '{{ JSON.stringify($json.links || {}).replace(/'/g, \"''\") }}'::jsonb,\n  '{{ JSON.stringify($json.answer_payload || {}).replace(/'/g, \"''\") }}'::jsonb,\n  NOW()\n)\nON CONFLICT (knowledge_id)\nDO UPDATE SET\n  source_sheet = EXCLUDED.source_sheet,\n  row_index = EXCLUDED.row_index,\n  product_key = EXCLUDED.product_key,\n  category = EXCLUDED.category,\n  title = EXCLUDED.title,\n  content = EXCLUDED.content,\n  customer_answer = EXCLUDED.customer_answer,\n  keywords = EXCLUDED.keywords,\n  applies_to = EXCLUDED.applies_to,\n  status = EXCLUDED.status,\n  priority = EXCLUDED.priority,\n  source_url = EXCLUDED.source_url,\n  note = EXCLUDED.note,\n  raw_data = EXCLUDED.raw_data,\n  links = EXCLUDED.links,\n  answer_payload = EXCLUDED.answer_payload,\n  updated_at = NOW();",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1152,
+        96
+      ],
+      "id": "a5303ec5-b192-4135-b7fb-7e7b16b935f1",
+      "name": "Upsert Knowledge Base V3",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Normalize Knowledge Rows - 04_Chính sách": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "04_Chính sách": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 04_Chính sách",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "03_FAQ": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 03_FAQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "02_Thông số kỹ thuật": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 02_Thông số kỹ thuật",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "01_Sản phẩm": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 01_Sản phẩm",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 03_FAQ": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 02_Thông số kỹ thuật": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 01_Sản phẩm": {
+      "main": [
+        [
+          {
+            "node": "Upsert Product Sources Catalog URL V3",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "04_Chính sách",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "03_FAQ",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "02_Thông số kỹ thuật",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "01_Sản phẩm",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "05_So sánh",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "06_Khuyến mãi",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "07_Sự kiện",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "08_Các bài đăng mạng xã hội",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "09_Các ca lâm sàng",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "10_Liên hệ",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "11_Quy tắc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "05_So sánh": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 05_So sánh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "06_Khuyến mãi": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 06_Khuyến mãi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "07_Sự kiện": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 07_Sự kiện",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "08_Các bài đăng mạng xã hội": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 08_Các bài đăng mạng xã hội",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "09_Các ca lâm sàng": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 09_Các ca lâm sàng",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10_Liên hệ": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 10_Liên hệ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "11_Quy tắc": {
+      "main": [
+        [
+          {
+            "node": "Normalize Knowledge Rows - 11_Quy tắc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 05_So sánh": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 06_Khuyến mãi": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 07_Sự kiện": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 08_Các bài đăng mạng xã hội": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 09_Các ca lâm sàng": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 11_Quy tắc": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Knowledge Rows - 10_Liên hệ": {
+      "main": [
+        [
+          {
+            "node": "Upsert Knowledge Base V3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "f1337606-92c2-42ee-a38f-81d0d6076b21",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0773f4ee5364e3e49d324f763a894f93039b2a57be3700bc20fc5b2bc3b45416"
+  },
+  "id": "3wyA4kwxownX4d7V",
+  "tags": [
+    {
+      "updatedAt": "2026-05-26T08:06:20.088Z",
+      "createdAt": "2026-05-26T08:06:20.088Z",
+      "id": "dOp0VkXVdWiAvOPv",
+      "name": "Xử ký thông tin"
+    },
+    {
+      "updatedAt": "2026-05-26T08:06:30.731Z",
+      "createdAt": "2026-05-26T08:06:30.731Z",
+      "id": "TTfOrxhVL0hJZtBr",
+      "name": "zalo_botchat"
+    }
+  ]
+}
