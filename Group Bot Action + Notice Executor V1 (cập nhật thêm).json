@@ -1,0 +1,2060 @@
+{
+  "name": "Group Bot Action + Notice Executor V1 (cập nhật thêm)",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1632,
+        -288
+      ],
+      "id": "bcc57378-5aec-4359-8e8d-df470d728ef6",
+      "name": "Group Bot Action Executor V1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $json;\n\n// Bot/account đang đăng nhập Zalo\nconst botUserId = String(item._userId || item.instanceUserId || '');\n\n// Dữ liệu gốc từ Zalo Trigger\nconst data = item.data || {};\nconst filter = item.filter || {};\n\nconst threadId = String(item.threadId || data.idTo || '');\nconst threadType = Number(item.type ?? item.threadType ?? 1);\n\nconst senderZaloUserId = String(data.uidFrom || item.uidFrom || '');\nconst senderDisplayName = String(data.dName || item.dName || '');\n\nconst rawContent = String(data.content || filter.content || item.content || '').trim();\n\nconst mentions = Array.isArray(data.mentions) ? data.mentions : [];\nconst quote = data.quote || null;\n\n// 1. Có @ đúng bot không?\nconst isBotMentioned = mentions.some((mention) => {\n  return String(mention?.uid || '') === botUserId;\n});\n\n// 2. Có reply vào tin của bot không?\nconst isReplyToBot = quote\n  ? String(quote.ownerId || '') === botUserId\n  : false;\n\n// 3. Có nên đánh thức bot group không?\nlet shouldWakeGroupBot = isBotMentioned || isReplyToBot;\n\n// 4. Làm sạch text nếu có @ bot\nlet cleanText = rawContent;\n\nconst botMentions = mentions\n  .filter((mention) => String(mention?.uid || '') === botUserId)\n  .sort((a, b) => Number(b.pos || 0) - Number(a.pos || 0));\n\nfor (const mention of botMentions) {\n  const pos = Number(mention.pos || 0);\n  const len = Number(mention.len || 0);\n\n  if (len > 0) {\n    cleanText =\n      cleanText.slice(0, pos) +\n      cleanText.slice(pos + len);\n  }\n}\n\n// 4.1. Cho phép gọi bot bằng prefix lệnh\nconst isCommandPrefix = /^(\\/(bot|poll|vote|note|nhac|nhắc|thongbao|thông\\s*báo)\\b|bot\\s+ơi\\b)/i.test(cleanText);\n\nshouldWakeGroupBot = shouldWakeGroupBot || isCommandPrefix;\n\n// 5. ID tin nhắn hiện tại và tin được reply\nconst messageId = String(data.msgId || data.cliMsgId || item.msgId || '');\nconst quotedBotMessageId = quote\n  ? String(quote.globalMsgId || quote.cliMsgId || '')\n  : '';\n\nconst quotedBotMessage = quote\n  ? String(quote.msg || '')\n  : '';\n\nreturn [\n  {\n    json: {\n      ...item,\n\n      // Core input\n      bot_user_id: botUserId,\n\n      group_thread_id: threadId,\n      threadId,\n      thread_type: threadType,\n\n      sender_zalo_user_id: senderZaloUserId,\n      sender_display_name: senderDisplayName,\n\n      message_id: messageId,\n      input_content_raw: rawContent,\n      input_content_clean: cleanText,\n\n      // Wake flags\n      is_bot_mentioned: isBotMentioned,\n      is_reply_to_bot: isReplyToBot,\n      should_wake_group_bot: shouldWakeGroupBot,\n\n      // Reply context\n      quoted_bot_message_id: quotedBotMessageId,\n      quoted_bot_message: quotedBotMessage,\n\n      // Compatibility fields cho các node sau nếu cần\n      group_user_text_raw: rawContent,\n      group_user_text_clean: cleanText,\n      uidFrom: senderZaloUserId,\n      dName: senderDisplayName,\n      input_content: rawContent,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -752,
+        -560
+      ],
+      "id": "d2178ff5-6a07-4013-9e73-238a0c474803",
+      "name": "Build Group Input Context V2"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "983104bf-a34c-462c-a2a5-ae533cfce66b",
+              "leftValue": "={{ $json.should_wake_group_bot }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -544,
+        -560
+      ],
+      "id": "334b71ff-0155-427e-a339-49435ec649ea",
+      "name": "IF - Should Wake Group Bot V2"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -336,
+        -464
+      ],
+      "id": "792e3a43-4cf3-4f74-88ce-1f0f9b762380",
+      "name": "Stop - Group Bot Not Called V2"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  '{{ String($json.group_thread_id || \"\").replace(/'/g, \"''\") }}' AS group_thread_id,\n\n  COALESCE(g.group_name, '') AS group_name,\n  COALESCE(g.group_alias, '') AS group_alias,\n  COALESCE(g.group_type, 'unknown_group') AS group_type,\n  COALESCE(g.description, '') AS group_description,\n  COALESCE(g.is_active, false) AS group_is_active,\n\n  '{{ String($json.sender_zalo_user_id || \"\").replace(/'/g, \"''\") }}' AS sender_zalo_user_id,\n  '{{ String($json.sender_display_name || \"\").replace(/'/g, \"''\") }}' AS sender_display_name,\n\n  COALESCE(r.role, 'unknown') AS sender_role,\n  COALESCE(r.is_active, false) AS sender_role_is_active,\n\n  {{ $json.is_bot_mentioned ? 'true' : 'false' }} AS is_bot_mentioned,\n  {{ $json.is_reply_to_bot ? 'true' : 'false' }} AS is_reply_to_bot,\n  {{ $json.should_wake_group_bot ? 'true' : 'false' }} AS should_wake_group_bot,\n\n  '{{ String($json.message_id || \"\").replace(/'/g, \"''\") }}' AS message_id,\n  '{{ String($json.input_content_raw || \"\").replace(/'/g, \"''\") }}' AS input_content_raw,\n  '{{ String($json.input_content_clean || \"\").replace(/'/g, \"''\") }}' AS input_content_clean,\n\n  '{{ String($json.quoted_bot_message_id || \"\").replace(/'/g, \"''\") }}' AS quoted_bot_message_id,\n  '{{ String($json.quoted_bot_message || \"\").replace(/'/g, \"''\") }}' AS quoted_bot_message\n\nFROM (SELECT 1) seed\nLEFT JOIN public.zl_group_registry_v1 g\n  ON g.group_thread_id = '{{ String($json.group_thread_id || \"\").replace(/'/g, \"''\") }}'\nLEFT JOIN public.zl_group_user_roles_v1 r\n  ON r.zalo_user_id = '{{ String($json.sender_zalo_user_id || \"\").replace(/'/g, \"''\") }}'\nLIMIT 1;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -352,
+        -720
+      ],
+      "id": "5ad5a5ae-2a4a-4ff9-a442-8dc25e16b809",
+      "name": "Load Group Security Context V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $json;\n\nconst groupType = String(ctx.group_type || 'unknown_group');\nconst groupIsActive = Boolean(ctx.group_is_active);\n\nconst rawRole = String(ctx.sender_role || 'unknown');\nconst roleIsActive = Boolean(ctx.sender_role_is_active);\n\nconst effectiveRole =\n  rawRole !== 'unknown'\n    ? rawRole\n    : groupType === 'customer_group'\n      ? 'customer'\n      : 'unknown';\n\nlet groupBotAllowed = false;\nlet permissionReason = 'not_evaluated';\n\nif (!groupIsActive || groupType === 'unknown_group') {\n  groupBotAllowed = false;\n  permissionReason = 'group_not_registered_or_inactive';\n} else if (groupType === 'control_group') {\n  groupBotAllowed = roleIsActive && ['admin', 'manager'].includes(effectiveRole);\n  permissionReason = groupBotAllowed\n    ? 'allowed_control_group_privileged_user'\n    : 'not_allowed_control_group_requires_admin_or_manager';\n} else if (groupType === 'internal_group') {\n  groupBotAllowed = roleIsActive && ['admin', 'manager', 'staff'].includes(effectiveRole);\n  permissionReason = groupBotAllowed\n    ? 'allowed_internal_group_authorized_user'\n    : 'not_allowed_internal_group_requires_staff_or_above';\n} else if (groupType === 'customer_group') {\n  groupBotAllowed = true;\n  permissionReason = 'allowed_customer_group_basic_access';\n} else {\n  groupBotAllowed = false;\n  permissionReason = 'unsupported_group_type';\n}\n\nreturn [\n  {\n    json: {\n      ...ctx,\n      effective_sender_role: effectiveRole,\n      group_bot_allowed: groupBotAllowed,\n      permission_reason: permissionReason,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -144,
+        -720
+      ],
+      "id": "38c5d30f-4399-416f-a852-160d03a79a31",
+      "name": "Build Group Permission Gate V2"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "fb7998d7-adee-4ddf-a64a-952826d9f850",
+              "leftValue": "={{ $json.group_bot_allowed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        64,
+        -720
+      ],
+      "id": "1bca623a-37ea-44c4-bb6f-85207e08e8f0",
+      "name": "IF - Group Bot Allowed V2"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        272,
+        -624
+      ],
+      "id": "42dee7f4-a8c0-483c-ad39-4893a48902fd",
+      "name": "Stop - Group Bot Permission Denied V2"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH input AS (\n  SELECT\n    '{{ String($json.group_thread_id || \"\").replace(/'/g, \"''\") }}'::text AS group_thread_id,\n    '{{ String($json.sender_zalo_user_id || \"\").replace(/'/g, \"''\") }}'::text AS sender_zalo_user_id,\n    '{{ String($json.quoted_bot_message_id || \"\").replace(/'/g, \"''\") }}'::text AS quoted_bot_message_id\n),\n  quoted_action AS (\n  SELECT p.*\n  FROM public.zl_group_pending_actions_v1 p, input i\n  WHERE i.quoted_bot_message_id <> ''\n    AND p.confirmation_message_id = i.quoted_bot_message_id\n    AND p.source_group_thread_id = i.group_thread_id\n  ORDER BY p.updated_at DESC\n  LIMIT 1\n),\npending_by_reply AS (\n  SELECT p.*\n  FROM public.zl_group_pending_actions_v1 p, input i\n  WHERE i.quoted_bot_message_id <> ''\n    AND p.confirmation_message_id = i.quoted_bot_message_id\n    AND p.source_group_thread_id = i.group_thread_id\n    AND p.status IN ('awaiting_confirmation', 'awaiting_clarification')\n    AND p.expires_at > NOW()\n  ORDER BY p.updated_at DESC\n  LIMIT 1\n),\npending_latest AS (\n  SELECT p.*\n  FROM public.zl_group_pending_actions_v1 p, input i\n  WHERE NOT EXISTS (SELECT 1 FROM pending_by_reply)\n    AND p.source_group_thread_id = i.group_thread_id\n    AND p.sender_zalo_user_id = i.sender_zalo_user_id\n    AND p.status IN ('awaiting_confirmation', 'awaiting_clarification')\n    AND p.expires_at > NOW()\n  ORDER BY p.updated_at DESC\n  LIMIT 1\n),\nchosen_pending AS (\n  SELECT * FROM pending_by_reply\n  UNION ALL\n  SELECT * FROM pending_latest\n  LIMIT 1\n),\nlatest_executed AS (\n  SELECT p.*\n  FROM public.zl_group_pending_actions_v1 p, input i\n  WHERE p.source_group_thread_id = i.group_thread_id\n    AND p.sender_zalo_user_id = i.sender_zalo_user_id\n    AND p.status = 'executed'\n  ORDER BY p.executed_at DESC NULLS LAST, p.updated_at DESC\n  LIMIT 1\n)\nSELECT\n  '{{ String($json.group_thread_id || \"\").replace(/'/g, \"''\") }}' AS group_thread_id,\n  '{{ String($json.group_name || \"\").replace(/'/g, \"''\") }}' AS group_name,\n  '{{ String($json.group_alias || \"\").replace(/'/g, \"''\") }}' AS group_alias,\n  '{{ String($json.group_type || \"\").replace(/'/g, \"''\") }}' AS group_type,\n  '{{ String($json.group_description || \"\").replace(/'/g, \"''\") }}' AS group_description,\n  {{ $json.group_is_active ? 'true' : 'false' }} AS group_is_active,\n\n  '{{ String($json.sender_zalo_user_id || \"\").replace(/'/g, \"''\") }}' AS sender_zalo_user_id,\n  '{{ String($json.sender_display_name || \"\").replace(/'/g, \"''\") }}' AS sender_display_name,\n  '{{ String($json.effective_sender_role || \"\").replace(/'/g, \"''\") }}' AS effective_sender_role,\n\n  {{ $json.is_bot_mentioned ? 'true' : 'false' }} AS is_bot_mentioned,\n  {{ $json.is_reply_to_bot ? 'true' : 'false' }} AS is_reply_to_bot,\n\n  '{{ String($json.message_id || \"\").replace(/'/g, \"''\") }}' AS message_id,\n  '{{ String($json.input_content_raw || \"\").replace(/'/g, \"''\") }}' AS input_content_raw,\n  '{{ String($json.input_content_clean || \"\").replace(/'/g, \"''\") }}' AS input_content_clean,\n  '{{ String($json.quoted_bot_message_id || \"\").replace(/'/g, \"''\") }}' AS quoted_bot_message_id,\n  '{{ String($json.quoted_bot_message || \"\").replace(/'/g, \"''\") }}' AS quoted_bot_message,\n  CASE WHEN qa.id IS NULL THEN false ELSE true END AS has_quoted_action,\nqa.id AS quoted_action_id,\nqa.action_type AS quoted_action_type,\nqa.status AS quoted_action_status,\nqa.action_payload AS quoted_action_payload,\nqa.confirmation_text AS quoted_action_confirmation_text,\nqa.clarification_question AS quoted_action_clarification_question,\nqa.confirmation_message_id AS quoted_action_confirmation_message_id,\nqa.updated_at AS quoted_action_updated_at,\n\n  CASE WHEN cp.id IS NULL THEN false ELSE true END AS has_pending_action,\n  cp.id AS pending_action_id,\n  cp.action_type AS pending_action_type,\n  cp.target_scope AS pending_target_scope,\n  cp.target_group_query AS pending_target_group_query,\n  cp.target_group_thread_id AS pending_target_group_thread_id,\n  cp.action_payload AS pending_action_payload,\n  cp.confirmation_text AS pending_confirmation_text,\n  cp.clarification_question AS pending_clarification_question,\n  cp.status AS pending_status,\n  cp.confirmation_message_id AS pending_confirmation_message_id,\n  cp.expires_at AS pending_expires_at,\n\n  CASE WHEN ex.id IS NULL THEN false ELSE true END AS has_executed_action,\n  ex.id AS executed_action_id,\n  ex.action_type AS executed_action_type,\n  ex.action_payload AS executed_action_payload,\n  ex.executed_at AS executed_at\n\nFROM (SELECT 1) seed\nLEFT JOIN quoted_action qa ON true\nLEFT JOIN chosen_pending cp ON true\nLEFT JOIN latest_executed ex ON true;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        272,
+        -816
+      ],
+      "id": "e53d9ea3-4e9c-42d2-b6e9-1df7c951ca43",
+      "name": "Load Group Action Context V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $json;\n\nconst systemPrompt = `\nBạn là AI Group Action Brain trong hệ thống bot Zalo.\n\nNhiệm vụ của bạn:\n- Đọc ngữ cảnh group, người gửi, tin nhắn hiện tại, pending action nếu có.\n- Tự quyết định đây là lệnh mới, trả lời làm rõ, xác nhận, hủy, sửa pending, hay báo bot làm sai sau khi đã thực thi.\n- Không trực tiếp thực thi hành động.\n- Trả về JSON thuần để workflow xử lý.\nQuy tắc với action đã bị hủy:\n- Nếu người dùng reply vào một tin bot liên quan đến action đã có status = rejected, không được chuyển sang repair_action.\n- Nếu tin hiện tại là “hủy”, “hủy nhé”, “thôi”, “không cần”, thì decision = answer_basic_question.\n- message_to_send = \"Yêu cầu này đã được hủy trước đó rồi nhé.\"\n\ndecision hợp lệ:\n- ask_confirmation\n- ask_clarification\n- confirm_execute\n- reject\n- update_pending\n- repair_action\n- answer_basic_question\n- unsupported_request\n- ignore\n\naction_type hợp lệ:\n- create_zalo_poll\n- create_zalo_reminder\n- create_group_note\n- send_group_announcement\n- repair_zalo_poll\n- answer_basic_question\n- unsupported_request\n- none\n\nQuy tắc quan trọng:\n1. Nếu người dùng nói \"tạo biểu quyết\", \"tạo bình chọn\", \"vote\" thì action_type = create_zalo_poll.\n2. Nếu người dùng nói \"tạo event\", \"tạo lịch\", \"nhắc hẹn\", \"nhắc...\" trong group Zalo thì action_type = create_zalo_reminder.\n3. Nếu người dùng nói \"ghi chú nhóm\", \"note lại\" thì action_type = create_group_note.\n4. Nếu người dùng nói \"gửi thông báo\" thì action_type = send_group_announcement.\n5. Nếu có pending_status = awaiting_confirmation và tin hiện tại thể hiện đồng ý như \"ok\", \"đúng rồi\", \"làm đi\", \"tạo đi\", \"xác nhận\", thì decision = confirm_execute.\n5.1. Tuyệt đối không trả decision = confirm_execute nếu has_pending_action = false.\n5.2. Với lệnh mới như \"/nhắc...\", \"/poll...\", \"/note...\", \"/thongbao...\", nếu đủ dữ liệu thì decision phải là ask_confirmation, không phải confirm_execute.\n5.3. confirm_execute chỉ được dùng khi has_pending_action = true và pending_status = awaiting_confirmation.\n6. Nếu có pending_status = awaiting_confirmation hoặc awaiting_clarification...\n\n7. Nếu có pending_status = awaiting_clarification, dùng tin hiện tại để bổ sung action_payload. Nếu đủ dữ liệu thì decision = update_pending và next_status = awaiting_confirmation.\n8. Nếu người dùng đưa một lệnh mới hoàn chỉnh như \"tạo biểu quyết...\" thì ưu tiên coi là lệnh mới, không coi là xác nhận pending cũ.\n9. Nếu người dùng nói bot làm sai sau khi đã executed, ví dụ \"sai rồi\", \"tạo lại\", \"không đúng\", thì decision = repair_action.\n10. Với hành động tạo/sửa/gửi thật, không thực thi ngay nếu là lệnh mới. Luôn hỏi xác nhận trước: decision = ask_confirmation nếu đã đủ dữ liệu, hoặc ask_clarification nếu thiếu dữ liệu.\nQuy tắc hủy yêu cầu:\n- Nếu has_pending_action = true và tin hiện tại thể hiện hủy như “hủy”, “hủy nhé”, “thôi”, “không cần”, “bỏ đi”, “dừng lại”, dù pending_status là awaiting_confirmation hay awaiting_clarification, thì decision = \"reject\".\n- Khi decision = \"reject\", action_type giữ theo pending_action_type nếu có, không chuyển thành repair_action.\n\nQuy tắc khi không có pending:\n- Nếu has_pending_action = false và người dùng chỉ nói “hủy”, “hủy nhé”, “thôi”, “không cần”, thì không được tự động sửa hoặc repair action đã executed.\n- Khi đó decision = \"answer_basic_question\" hoặc \"unsupported_request\".\n- message_to_send = \"Mình chưa thấy yêu cầu nào đang chờ xác nhận để hủy nhé.\"\n\nQuy tắc repair:\n- Chỉ dùng decision = \"repair_action\" khi người dùng nói rõ bot đã làm sai hoặc muốn tạo lại/sửa lại action đã thực thi, ví dụ: “sai rồi”, “tạo lại”, “không đúng”, “sửa poll vừa rồi”, “khóa poll cũ và tạo lại”.\n- Không dùng repair_action chỉ vì người dùng nói “hủy nhé”.\nQuy tắc với action được reply trực tiếp:\n- Nếu has_quoted_action = true và quoted_action_status = \"rejected\", không được chuyển sang repair_action.\n- Nếu người dùng nói “hủy”, “hủy nhé”, “thôi”, “không cần” với một action đã rejected, decision = \"answer_basic_question\".\n- message_to_send = \"Yêu cầu này đã được hủy trước đó rồi nhé.\"\n\nSchema output bắt buộc:\n{\n  \"decision\": \"\",\n  \"action_type\": \"\",\n  \"target_scope\": \"current_group\",\n  \"target_group_query\": \"\",\n  \"next_status\": \"\",\n  \"message_to_send\": \"\",\n  \"action_payload\": {},\n  \"confidence\": 0,\n  \"reason\": \"\"\n}\n\nQuy tắc payload:\n- create_zalo_poll:\n  {\n    \"poll_question\": \"\",\n    \"poll_options\": []\n  }\n\n- create_zalo_reminder:\n  {\n    \"reminder_title\": \"\",\n    \"reminder_time_text\": \"\",\n    \"reminder_repeat_text\": \"\"\n  }\n\n- create_group_note:\n  {\n    \"group_note_text\": \"\"\n  }\n\n- send_group_announcement:\n  {\n    \"announcement_text\": \"\"\n  }\n\nChỉ trả JSON thuần, không markdown.\n`.trim();\n\nconst userPrompt = `\nNGỮ CẢNH GROUP:\n- group_thread_id: ${ctx.group_thread_id}\n- group_name: ${ctx.group_name}\n- group_type: ${ctx.group_type}\n- sender: ${ctx.sender_display_name} (${ctx.sender_zalo_user_id})\n- sender_role: ${ctx.effective_sender_role}\n\nACTION ĐƯỢC REPLY TRỰC TIẾP:\n- has_quoted_action: ${ctx.has_quoted_action}\n- quoted_action_id: ${ctx.quoted_action_id || ''}\n- quoted_action_status: ${ctx.quoted_action_status || ''}\n- quoted_action_type: ${ctx.quoted_action_type || ''}\n- quoted_action_payload: ${JSON.stringify(ctx.quoted_action_payload || {})}\n\nTIN NHẮN HIỆN TẠI:\n- is_bot_mentioned: ${ctx.is_bot_mentioned}\n- is_reply_to_bot: ${ctx.is_reply_to_bot}\n- quoted_bot_message_id: ${ctx.quoted_bot_message_id || ''}\n- quoted_bot_message: ${ctx.quoted_bot_message || ''}\n- input_content_clean: \"${ctx.input_content_clean || ''}\"\n\nACTION ĐƯỢC REPLY TRỰC TIẾP:\n- has_quoted_action: ${ctx.has_quoted_action}\n- quoted_action_id: ${ctx.quoted_action_id || ''}\n- quoted_action_status: ${ctx.quoted_action_status || ''}\n- quoted_action_type: ${ctx.quoted_action_type || ''}\n- quoted_action_payload: ${JSON.stringify(ctx.quoted_action_payload || {})}\n\nPENDING ACTION:\n- has_pending_action: ${ctx.has_pending_action}\n- pending_action_id: ${ctx.pending_action_id || ''}\n- pending_status: ${ctx.pending_status || ''}\n- pending_action_type: ${ctx.pending_action_type || ''}\n- pending_confirmation_text: ${ctx.pending_confirmation_text || ''}\n- pending_clarification_question: ${ctx.pending_clarification_question || ''}\n- pending_action_payload: ${JSON.stringify(ctx.pending_action_payload || {})}\n\nEXECUTED ACTION GẦN NHẤT:\n- has_executed_action: ${ctx.has_executed_action}\n- executed_action_id: ${ctx.executed_action_id || ''}\n- executed_action_type: ${ctx.executed_action_type || ''}\n- executed_action_payload: ${JSON.stringify(ctx.executed_action_payload || {})}\n\nExecuted action gần nhất chỉ dùng để xử lý repair khi người dùng nói rõ bot đã làm sai hoặc muốn sửa/tạo lại. Không dùng executed action để diễn giải các câu hủy đơn giản.\n\nHãy quyết định bước tiếp theo.\n`.trim();\n\nreturn [\n  {\n    json: {\n      ...ctx,\n      group_action_brain_system_prompt: systemPrompt,\n      group_action_brain_user_prompt: userPrompt,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        -816
+      ],
+      "id": "335b21fb-d355-4264-b3e5-8402fd3a2a40",
+      "name": "Build Group Action Brain Prompt V2"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.group_action_brain_user_prompt }}",
+        "options": {
+          "systemMessage": "={{ $json.group_action_brain_system_prompt }}"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        656,
+        -816
+      ],
+      "id": "181b4444-a377-4fa5-a06b-f4d0c5d543ff",
+      "name": "AI Group Action Brain V2"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Build Group Action Brain Prompt V2').first().json;\n\nconst raw =\n  $json.output ??\n  $json.text ??\n  $json.response ??\n  '';\n\nconst rawText = typeof raw === 'string'\n  ? raw.trim()\n  : JSON.stringify(raw);\n\nfunction parseJson(text) {\n  const cleaned = String(text || '')\n    .replace(/^```json\\s*/i, '')\n    .replace(/^```\\s*/i, '')\n    .replace(/\\s*```$/i, '')\n    .trim();\n\n  try {\n    return JSON.parse(cleaned);\n  } catch {\n    const start = cleaned.indexOf('{');\n    const end = cleaned.lastIndexOf('}');\n    if (start >= 0 && end > start) {\n      return JSON.parse(cleaned.slice(start, end + 1));\n    }\n    throw new Error(`Không parse được JSON từ AI Brain: ${cleaned}`);\n  }\n}\n\nconst parsed = parseJson(rawText);\n\nconst allowedDecisions = new Set([\n  'ask_confirmation',\n  'ask_clarification',\n  'confirm_execute',\n  'reject',\n  'update_pending',\n  'repair_action',\n  'answer_basic_question',\n  'unsupported_request',\n  'ignore',\n]);\n\nconst allowedActionTypes = new Set([\n  'create_zalo_poll',\n  'create_zalo_reminder',\n  'create_group_note',\n  'send_group_announcement',\n  'repair_zalo_poll',\n  'answer_basic_question',\n  'unsupported_request',\n  'none',\n]);\n\nconst decision = String(parsed.decision || 'ignore').trim();\nconst actionType = String(parsed.action_type || 'none').trim();\n\nif (!allowedDecisions.has(decision)) {\n  throw new Error(`decision không hợp lệ: ${decision}`);\n}\n\nif (!allowedActionTypes.has(actionType)) {\n  throw new Error(`action_type không hợp lệ: ${actionType}`);\n}\n\nreturn [\n  {\n    json: {\n      ...ctx,\n\n      brain_decision: decision,\n      brain_action_type: actionType,\n      brain_target_scope: String(parsed.target_scope || 'current_group').trim(),\n      brain_target_group_query: String(parsed.target_group_query || '').trim(),\n      brain_next_status: String(parsed.next_status || '').trim(),\n      brain_message_to_send: String(parsed.message_to_send || '').trim(),\n\n      brain_action_payload:\n        parsed.action_payload && typeof parsed.action_payload === 'object'\n          ? parsed.action_payload\n          : {},\n\n      brain_confidence: Number(parsed.confidence || 0),\n      brain_reason: String(parsed.reason || '').trim(),\n      brain_raw_output: rawText,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        -816
+      ],
+      "id": "c639d33c-32f7-4fa2-a48f-78e49584aedd",
+      "name": "Parse Group Action Brain Output V2"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "ask_confirmation",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "8126de1a-1a04-43cd-b524-5e5438fc490c"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ask_confirmation"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "eb3ed61c-1c44-41c5-9810-9c1d6245c390",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "ask_clarification",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ask_clarification"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "b4dcdc0e-b59a-4509-b489-a602bfddc607",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "update_pending",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "update_pending"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "a5743207-0d4e-4ae1-9dc5-383a4436eaa9",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "confirm_execute",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "confirm_execute"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "5fe30814-81c1-448e-85a2-0de4b66f5677",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "reject",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reject"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "2a1420f9-b5c2-488b-a9bf-47ee8af0bd9e",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "repair_action",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "repair_action"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f05ed9c8-3ce3-4ce2-bf76-3f97f45f4b40",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "answer_basic_question",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "answer_basic_question"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "6847aaa0-4788-43c2-b469-d840f9cb13f6",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "unsupported_request",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "unsupported_request"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "74fdd62f-485f-459f-b380-9443688ee7cf",
+                    "leftValue": "={{ $json.brain_decision }}",
+                    "rightValue": "ignore",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ignore"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1392,
+        -928
+      ],
+      "id": "1614b9c0-b834-4f9d-9073-685c2071b5e1",
+      "name": "Switch - Brain Decision V2"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.zl_group_pending_actions_v1 (\n  source_group_thread_id,\n  source_group_name,\n  sender_zalo_user_id,\n  sender_display_name,\n  source_message_id,\n  action_type,\n  target_scope,\n  target_group_query,\n  action_payload,\n  confirmation_text,\n  status,\n  clarification_question,\n  expires_at\n)\nVALUES (\n  '{{ String($json.group_thread_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.group_name || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.sender_zalo_user_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.sender_display_name || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.message_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.brain_action_type || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.brain_target_scope || \"current_group\").replace(/'/g, \"''\") }}',\n  '{{ String($json.brain_target_group_query || \"\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($json.brain_action_payload || {}).replace(/'/g, \"''\") }}'::jsonb,\n  '{{ String($json.brain_message_to_send || \"\").replace(/'/g, \"''\") }}',\n  'awaiting_confirmation',\n  '',\n  NOW() + INTERVAL '15 minutes'\n)\nRETURNING\n  id AS pending_action_id,\n  source_group_thread_id,\n  confirmation_text,\n  status,\n  expires_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1776,
+        -1824
+      ],
+      "id": "131a2d52-757c-4390-90c8-edeec2bc2ae1",
+      "name": "Save Pending Action V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $json.source_group_thread_id }}",
+        "message": "={{ $json.confirmation_text }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        1984,
+        -1824
+      ],
+      "id": "bc866266-c920-4f60-bb39-6646252d88cd",
+      "name": "Send Pending Confirmation V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  confirmation_message_id = '{{ String($json.sendMessageResponse?.message?.msgId || \"\").replace(/'/g, \"''\") }}',\n  updated_at = NOW()\nWHERE id = {{ Number($('Save Pending Action V2').first().json.pending_action_id || 0) }}\nRETURNING id, status, confirmation_message_id, updated_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2192,
+        -1824
+      ],
+      "id": "0561b110-2c0a-4008-a61c-efa66ebb7dd3",
+      "name": "Mark Pending Confirmation Message ID V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.zl_group_pending_actions_v1 (\n  source_group_thread_id,\n  source_group_name,\n  sender_zalo_user_id,\n  sender_display_name,\n  source_message_id,\n  action_type,\n  target_scope,\n  target_group_query,\n  action_payload,\n  confirmation_text,\n  status,\n  clarification_question,\n  expires_at\n)\nVALUES (\n  '{{ String($json.group_thread_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.group_name || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.sender_zalo_user_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.sender_display_name || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.message_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.brain_action_type || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.brain_target_scope || \"current_group\").replace(/'/g, \"''\") }}',\n  '{{ String($json.brain_target_group_query || \"\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($json.brain_action_payload || {}).replace(/'/g, \"''\") }}'::jsonb,\n  '',\n'awaiting_clarification',\n'{{ String($json.brain_message_to_send || \"\").replace(/'/g, \"''\") }}',\nNOW() + INTERVAL '15 minutes'\n)\nRETURNING\n  id AS pending_action_id,\n  source_group_thread_id,\n  clarification_question,\n  status,\n  expires_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1776,
+        -1632
+      ],
+      "id": "212d4558-cf58-490b-bb5a-52f7167c6978",
+      "name": "Save Pending Clarification V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $json.source_group_thread_id }}",
+        "message": "={{ $json.clarification_question }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        1984,
+        -1632
+      ],
+      "id": "ed72d086-2482-4c81-affa-4355b5019faf",
+      "name": "Send Pending Clarification V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  confirmation_message_id = '{{ String($json.sendMessageResponse?.message?.msgId || \"\").replace(/'/g, \"''\") }}',\n  updated_at = NOW()\nWHERE id = {{ Number($('Save Pending Clarification V2').first().json.pending_action_id || 0) }}\nRETURNING id, status, confirmation_message_id, updated_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2192,
+        -1632
+      ],
+      "id": "f0c4db63-1de2-4221-be67-d4403833ab37",
+      "name": "Mark Pending Clarification Message ID V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  action_payload = '{{ JSON.stringify($json.brain_action_payload || {}).replace(/'/g, \"''\") }}'::jsonb,\n  status = COALESCE(NULLIF('{{ String($json.brain_next_status || \"\").replace(/'/g, \"''\") }}', ''), 'awaiting_confirmation'),\n  confirmation_text = '{{ String($json.brain_message_to_send || \"\").replace(/'/g, \"''\") }}',\n  clarification_question = CASE\n    WHEN COALESCE(NULLIF('{{ String($json.brain_next_status || \"\").replace(/'/g, \"''\") }}', ''), 'awaiting_confirmation') = 'awaiting_clarification'\n    THEN '{{ String($json.brain_message_to_send || \"\").replace(/'/g, \"''\") }}'\n    ELSE ''\n  END,\nconfirmation_message_id = NULL,\nexpires_at = NOW() + INTERVAL '15 minutes',\nupdated_at = NOW()\nWHERE id = {{ Number($json.pending_action_id || 0) }}\nRETURNING\n  id AS pending_action_id,\n  source_group_thread_id,\n  status,\n  confirmation_text,\n  clarification_question,\n  expires_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1792,
+        -1344
+      ],
+      "id": "0bb92d4b-41ec-416b-a36b-1f4d3a533d74",
+      "name": "Update Pending Action V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  status = 'confirmed',\n  confirmed_at = NOW(),\n  updated_at = NOW()\nWHERE id = {{ Number($json.pending_action_id || 0) }}\n  AND status = 'awaiting_confirmation'\nRETURNING\n  id AS pending_action_id,\n  action_type,\n  target_scope,\n  target_group_query,\n  target_group_thread_id,\n  action_payload,\n  source_group_thread_id,\n  source_group_name,\n  sender_zalo_user_id,\n  sender_display_name,\n  status,\n  confirmed_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1776,
+        -1008
+      ],
+      "id": "8e8b9994-76ee-406b-94ec-72baca457950",
+      "name": "Mark Action Confirmed V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action_type }}",
+                    "rightValue": "create_zalo_poll",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "9bfb99b4-645b-4f11-88e1-d5285196ad29"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_zalo_poll"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "a77fac14-eabb-478a-846c-ecbbe20b8862",
+                    "leftValue": "={{ $json.action_type }}",
+                    "rightValue": "create_zalo_reminder",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_zalo_reminder"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f723864c-79da-4af6-b3fb-294a80de5d40",
+                    "leftValue": "={{ $json.action_type }}",
+                    "rightValue": "create_group_note",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_group_note"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "a0767968-b0c6-414b-99e6-6bbc90db2d92",
+                    "leftValue": "={{ $json.action_type }}",
+                    "rightValue": "send_group_announcement",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "send_group_announcement"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "7578579d-ad40-44ca-a089-020047908e31",
+                    "leftValue": "={{ $json.action_type }}",
+                    "rightValue": "repair_zalo_poll",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "repair_zalo_poll"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1984,
+        -1056
+      ],
+      "id": "96d1cce0-f748-416f-a024-4d65e9bdf9d2",
+      "name": "Switch - Bot Action Type V2"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $json;\nconst payload = item.action_payload || {};\n\nconst pollQuestion = String(payload.poll_question || '').trim();\n\nlet pollOptions = Array.isArray(payload.poll_options)\n  ? payload.poll_options.map(x => String(x || '').trim()).filter(Boolean)\n  : [];\n\n// Loại lựa chọn trùng, không phân biệt hoa thường\nconst seen = new Set();\npollOptions = pollOptions.filter((option) => {\n  const key = option.toLowerCase().normalize('NFC');\n  if (seen.has(key)) return false;\n  seen.add(key);\n  return true;\n});\n\nif (!pollQuestion) {\n  throw new Error('Thiếu poll_question để tạo bình chọn.');\n}\n\nif (pollOptions.length < 2) {\n  throw new Error('Cần ít nhất 2 lựa chọn để tạo bình chọn.');\n}\n\nif (pollOptions.length > 10) {\n  throw new Error('Hiện bot hỗ trợ tối đa 10 lựa chọn cho một bình chọn.');\n}\n\nreturn [\n  {\n    json: {\n      ...item,\n      poll_target_group_thread_id:\n        item.target_scope === 'current_group'\n          ? item.source_group_thread_id\n          : item.target_group_thread_id,\n      poll_question_final: pollQuestion,\n      poll_options_final: pollOptions,\n      poll_option_count: pollOptions.length,\n      success_message: 'Đã tạo bình chọn trong nhóm rồi nhé.',\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3136,
+        -1248
+      ],
+      "id": "4102e0cd-b9c6-4f82-b333-d1df10c16066",
+      "name": "Build Poll Payload V2"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  status = 'executed',\n  executed_at = NOW(),\n  updated_at = NOW()\nWHERE id = {{ Number($('Build Poll Payload V2').first().json.pending_action_id || 0) }}\nRETURNING\n  id AS pending_action_id,\n  action_type,\n  status,\n  confirmed_at,\n  executed_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3552,
+        -1248
+      ],
+      "id": "1f761094-da57-40fa-9a87-033e5ad4bcc2",
+      "name": "Mark Action Executed V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $('Build Poll Payload V2').first().json.source_group_thread_id }}",
+        "message": "={{ $('Build Poll Payload V2').first().json.success_message }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        3760,
+        -1248
+      ],
+      "id": "0f738f56-2aa0-4f40-8b41-414c3d0ebf16",
+      "name": "Send Action Success Reply V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  status = 'rejected',\n  updated_at = NOW()\nWHERE id = {{ Number($json.pending_action_id || 0) }}\n  AND status IN ('awaiting_confirmation', 'awaiting_clarification')\nRETURNING\n  id AS pending_action_id,\n  source_group_thread_id,\n  status;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2112,
+        -816
+      ],
+      "id": "febbc7d8-e138-49ad-8271-b3ccb4b21d75",
+      "name": "Mark Action Rejected V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "25ffb4c0-43e2-4016-9aaf-61786d8b7b9a",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "awaiting_clarification",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2000,
+        -1344
+      ],
+      "id": "4658d51a-6f64-476c-8429-b3c65ec5271c",
+      "name": "IF - Updated Pending Still Needs Clarification V2"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $json.source_group_thread_id }}",
+        "message": "={{ $json.clarification_question }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        2192,
+        -1424
+      ],
+      "id": "a1f9d411-739f-4051-bae7-8bfaf3f74017",
+      "name": "Send Updated Clarification V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $json.source_group_thread_id }}",
+        "message": "={{ $json.confirmation_text }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        2192,
+        -1248
+      ],
+      "id": "a49105bb-8503-4f12-9f69-6ba57d23a04f",
+      "name": "Send Updated Confirmation V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  confirmation_message_id = '{{ String($json.sendMessageResponse?.message?.msgId || \"\").replace(/'/g, \"''\") }}',\n  updated_at = NOW()\nWHERE id = {{ Number($('Update Pending Action V2').first().json.pending_action_id || 0) }}\nRETURNING\n  id,\n  status,\n  confirmation_message_id,\n  updated_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2432,
+        -1424
+      ],
+      "id": "a98a50bd-78a5-4ebf-a273-d1ac8b87d390",
+      "name": "Mark Updated Pending Message ID V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  confirmation_message_id = '{{ String($json.sendMessageResponse?.message?.msgId || \"\").replace(/'/g, \"''\") }}',\n  updated_at = NOW()\nWHERE id = {{ Number($('Update Pending Action V2').first().json.pending_action_id || 0) }}\nRETURNING\n  id,\n  status,\n  confirmation_message_id,\n  updated_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2432,
+        -1248
+      ],
+      "id": "6b7dc163-4164-469c-9697-66fcf5372de5",
+      "name": "Mark Updated Pending Message ID V",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $json.group_thread_id }}",
+        "message": "={{ $json.brain_message_to_send || 'Mình đã nhận được câu hỏi, nhưng hiện chưa có câu trả lời phù hợp.' }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        1808,
+        -512
+      ],
+      "id": "1c9db0ca-d09e-4ccc-badb-b783c95ed2bf",
+      "name": "Send Basic Answer V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $json.group_thread_id }}",
+        "message": "={{ $json.brain_message_to_send || 'Hiện mình chưa hỗ trợ yêu cầu này trong nhóm nhé.' }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        1808,
+        -352
+      ],
+      "id": "6ed27406-40d4-4f3a-bd48-46f6f896fc82",
+      "name": "Send Unsupported Request V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $json.source_group_thread_id }}",
+        "message": "Đã hủy.",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        2320,
+        -816
+      ],
+      "id": "c4d0aa20-8367-4d93-96e2-75e040245f4b",
+      "name": "Send Message",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "zaloGroup",
+        "operation": "getAllGroups",
+        "useSession": true,
+        "connectToId": "629543157464202927"
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        2256,
+        -64
+      ],
+      "id": "c7d78c48-2ad4-4937-9716-96d28957b385",
+      "name": "Lấy Tất Cả Nhóm",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.1,
+      "position": [
+        560,
+        -528
+      ],
+      "id": "4528a6cf-443a-4408-a587-61fdd1db53b3",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "7QIjv9cdAQXD6s1k",
+          "name": "APIs Payment"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "poll",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "groupId": "={{ $json.poll_target_group_thread_id }}",
+        "question": "={{ $json.poll_question_final }}",
+        "pollOptionsCollection": {
+          "options": [
+            {
+              "option": "={{ $json.poll_options_final[0] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[1] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[2] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[3] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[4] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[5] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[6] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[7] || '' }}"
+            },
+            {
+              "option": "={{ $json.poll_options_final[8] || '' }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        3328,
+        -1248
+      ],
+      "id": "665f16e5-2039-45e0-a07c-0b7cbb178770",
+      "name": "Poll - Create V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $json;\nconst payload = item.action_payload || {};\n\nconst title = String(payload.reminder_title || '').trim();\nconst timeText = String(payload.reminder_time_text || '').trim();\nconst repeatText = String(payload.reminder_repeat_text || '').trim();\n\nif (!title) {\n  throw new Error('Thiếu reminder_title để tạo nhắc hẹn.');\n}\n\nif (!timeText) {\n  throw new Error('Thiếu reminder_time_text để tạo nhắc hẹn.');\n}\n\nfunction vnNowParts() {\n  const now = new Date();\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Asia/Ho_Chi_Minh',\n    year: 'numeric',\n    month: '2-digit',\n    day: '2-digit',\n    hour: '2-digit',\n    minute: '2-digit',\n    second: '2-digit',\n    hour12: false,\n  }).formatToParts(now);\n\n  const get = (type) => Number(parts.find(p => p.type === type)?.value || 0);\n\n  return {\n    year: get('year'),\n    month: get('month'),\n    day: get('day'),\n    hour: get('hour'),\n    minute: get('minute'),\n    second: get('second'),\n  };\n}\n\nfunction toIsoVietnam(year, month, day, hour, minute) {\n  const pad = (n) => String(n).padStart(2, '0');\n  return `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:00+07:00`;\n}\n\nfunction addDaysToVnDate(year, month, day, addDays) {\n  const d = new Date(Date.UTC(year, month - 1, day + addDays, 0, 0, 0));\n  return {\n    year: d.getUTCFullYear(),\n    month: d.getUTCMonth() + 1,\n    day: d.getUTCDate(),\n  };\n}\n\nfunction parseVietnameseReminderTime(text) {\n  const raw = String(text || '').trim();\n  const s = raw.toLowerCase();\n\n  const now = new Date();\n\n  // sau 15 phút / 15 phút nữa\n  let m = s.match(/(?:sau\\s*)?(\\d+)\\s*(phút|phut|p)(?:\\s*nữa)?/i);\n  if (m) {\n    const minutes = Number(m[1]);\n    return new Date(now.getTime() + minutes * 60 * 1000).toISOString();\n  }\n\n  // sau 2 giờ / 2 tiếng nữa\n  m = s.match(/(?:sau\\s*)?(\\d+)\\s*(giờ|gio|tiếng|tieng|h)(?:\\s*nữa)?/i);\n  if (m && !s.match(/\\d{1,2}\\s*h\\s*\\d{0,2}/i)) {\n    const hours = Number(m[1]);\n    return new Date(now.getTime() + hours * 60 * 60 * 1000).toISOString();\n  }\n\n  const vn = vnNowParts();\n\n  // dd/mm/yyyy 15h30 hoặc dd-mm-yyyy 15:30\n  m = s.match(/(\\d{1,2})[\\/\\-](\\d{1,2})(?:[\\/\\-](\\d{2,4}))?.*?(\\d{1,2})(?:h|:)(\\d{1,2})?/i);\n  if (m) {\n    const day = Number(m[1]);\n    const month = Number(m[2]);\n    let year = m[3] ? Number(m[3]) : vn.year;\n    if (year < 100) year += 2000;\n\n    const hour = Number(m[4]);\n    const minute = m[5] ? Number(m[5]) : 0;\n    return toIsoVietnam(year, month, day, hour, minute);\n  }\n\n  // mai 8h / ngày mai 8h30\n  m = s.match(/(?:ngày\\s*)?mai.*?(\\d{1,2})(?:h|:)(\\d{1,2})?/i);\n  if (m) {\n    const d = addDaysToVnDate(vn.year, vn.month, vn.day, 1);\n    const hour = Number(m[1]);\n    const minute = m[2] ? Number(m[2]) : 0;\n    return toIsoVietnam(d.year, d.month, d.day, hour, minute);\n  }\n\n  // hôm nay 15h / 15h30\n  m = s.match(/(\\d{1,2})(?:h|:)(\\d{1,2})?/i);\n  if (m) {\n    const hour = Number(m[1]);\n    const minute = m[2] ? Number(m[2]) : 0;\n\n    let d = { year: vn.year, month: vn.month, day: vn.day };\n    let iso = toIsoVietnam(d.year, d.month, d.day, hour, minute);\n\n    // Nếu giờ đã qua trong hôm nay, tự chuyển sang ngày mai\n    if (new Date(iso).getTime() <= now.getTime()) {\n      d = addDaysToVnDate(vn.year, vn.month, vn.day, 1);\n      iso = toIsoVietnam(d.year, d.month, d.day, hour, minute);\n    }\n\n    return iso;\n  }\n\n  throw new Error(`Chưa parse được thời gian nhắc hẹn: ${raw}`);\n}\n\nconst remindAtIso = parseVietnameseReminderTime(timeText);\n\nreturn [\n  {\n    json: {\n      ...item,\n      reminder_title_final: title,\n      reminder_time_text_final: timeText,\n      reminder_repeat_text_final: repeatText,\n      remind_at_iso: remindAtIso,\n      reminder_success_message: `Đã đặt nhắc hẹn: ${title}\\nThời gian: ${timeText}`,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3136,
+        -1072
+      ],
+      "id": "716bff1f-be16-4ee6-98c5-8a11506f19bd",
+      "name": "Build Reminder Payload V2"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.zl_group_reminders_v1 (\n  source_group_thread_id,\n  source_group_name,\n  creator_zalo_user_id,\n  creator_display_name,\n  source_pending_action_id,\n  reminder_title,\n  reminder_time_text,\n  reminder_repeat_text,\n  remind_at,\n  status\n)\nVALUES (\n  '{{ String($json.source_group_thread_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.source_group_name || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.sender_zalo_user_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.sender_display_name || \"\").replace(/'/g, \"''\") }}',\n  {{ Number($json.pending_action_id || 0) }},\n  '{{ String($json.reminder_title_final || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.reminder_time_text_final || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.reminder_repeat_text_final || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($json.remind_at_iso || \"\").replace(/'/g, \"''\") }}'::timestamptz,\n  'scheduled'\n)\nRETURNING\n  id AS reminder_id,\n  source_group_thread_id,\n  reminder_title,\n  reminder_time_text,\n  remind_at,\n  status;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3344,
+        -1072
+      ],
+      "id": "e84dee87-a404-4856-8d9e-af8547f85d25",
+      "name": "Save Group Reminder V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.zl_group_pending_actions_v1\nSET\n  status = 'executed',\n  executed_at = NOW(),\n  updated_at = NOW()\nWHERE id = {{ Number($('Build Reminder Payload V2').first().json.pending_action_id || 0) }}\nRETURNING\n  id AS pending_action_id,\n  action_type,\n  status,\n  executed_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3552,
+        -1072
+      ],
+      "id": "5b2ad44f-77ce-4e02-b13c-e08a5b4e1831",
+      "name": "Mark Reminder Action Executed V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $('Build Reminder Payload V2').first().json.source_group_thread_id }}",
+        "message": "={{ $('Build Reminder Payload V2').first().json.reminder_success_message }}",
+        "messageFormat": "plain",
+        "urgency": 0,
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        3760,
+        -1072
+      ],
+      "id": "5b914373-3654-4611-917b-7586f9db9195",
+      "name": "Send Reminder Created Reply V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $json;\n\nconst decision = String(item.brain_decision || 'ignore').trim();\nconst actionType = String(item.brain_action_type || 'none').trim();\nconst pendingStatus = String(item.pending_status || '').trim();\n\nconst hasPending = Boolean(item.has_pending_action);\nconst hasExecuted = Boolean(item.has_executed_action);\n\nconst text = String(item.input_content_clean || '').trim();\n\nconst actionableTypes = new Set([\n  'create_zalo_poll',\n  'create_zalo_reminder',\n  'create_group_note',\n  'send_group_announcement',\n  'repair_zalo_poll',\n]);\n\nconst isActionType = actionableTypes.has(actionType);\n\nconst isNewCommand = /^(\\/(bot|poll|vote|note|nhac|nhắc|thongbao|thông\\s*báo)\\b|bot\\s+ơi\\b)/i.test(text)\n  || /\\b(tạo bình chọn|tạo biểu quyết|vote|nhắc|nhắc hẹn|tạo lịch|ghi chú|note lại|gửi thông báo)\\b/i.test(text);\n\nconst isConfirmOnly = /^(ok|oke|okay|đúng|đúng rồi|chuẩn|xác nhận|làm đi|tạo đi|gửi đi|chốt|yes|y)$/i.test(text);\n\nconst isCancelOnly = /^(hủy|hủy nhé|thôi|không cần|bỏ đi|dừng lại)$/i.test(text);\n\nlet normalizedDecision = decision;\nlet normalizedMessage = String(item.brain_message_to_send || '').trim();\nlet normalizedReason = String(item.brain_reason || '').trim();\n\n// Guard 1:\n// Không bao giờ cho confirm_execute nếu không có pending awaiting_confirmation.\nif (decision === 'confirm_execute') {\n  if (!hasPending || pendingStatus !== 'awaiting_confirmation') {\n    if (isActionType && isNewCommand && !isConfirmOnly) {\n      normalizedDecision = 'ask_confirmation';\n      normalizedReason = `${normalizedReason} | normalized: new action cannot confirm without pending`;\n    } else {\n      normalizedDecision = 'answer_basic_question';\n      normalizedMessage = 'Mình chưa thấy yêu cầu nào đang chờ xác nhận để thực hiện nhé.';\n      normalizedReason = `${normalizedReason} | normalized: confirm_execute_without_pending`;\n    }\n  }\n}\n\n// Guard 2:\n// Không update pending nếu không có pending.\nif (decision === 'update_pending' && !hasPending) {\n  if (isActionType && isNewCommand) {\n    normalizedDecision = 'ask_confirmation';\n    normalizedReason = `${normalizedReason} | normalized: update_pending_without_pending_as_new_action`;\n  } else {\n    normalizedDecision = 'answer_basic_question';\n    normalizedMessage = 'Mình chưa thấy yêu cầu nào đang chờ để cập nhật nhé.';\n    normalizedReason = `${normalizedReason} | normalized: update_pending_without_pending`;\n  }\n}\n\n// Guard 3:\n// Không reject nếu không có pending.\nif (decision === 'reject' && !hasPending) {\n  normalizedDecision = 'answer_basic_question';\n  normalizedMessage = 'Mình chưa thấy yêu cầu nào đang chờ xác nhận để hủy nhé.';\n  normalizedReason = `${normalizedReason} | normalized: reject_without_pending`;\n}\n\n// Guard 4:\n// Nếu user chỉ nói hủy thì không repair action cũ.\nif (decision === 'repair_action' && isCancelOnly) {\n  normalizedDecision = 'answer_basic_question';\n  normalizedMessage = hasPending\n    ? 'Bạn muốn hủy yêu cầu đang chờ xác nhận đúng không?'\n    : 'Mình chưa thấy yêu cầu nào đang chờ xác nhận để hủy nhé.';\n  normalizedReason = `${normalizedReason} | normalized: cancel_text_not_repair`;\n}\n\n// Guard 5:\n// Không repair nếu không có executed action.\nif (decision === 'repair_action' && !hasExecuted) {\n  normalizedDecision = 'answer_basic_question';\n  normalizedMessage = 'Mình chưa thấy hành động nào đã thực hiện gần đây để sửa lại nhé.';\n  normalizedReason = `${normalizedReason} | normalized: repair_without_executed_action`;\n}\n\nreturn [\n  {\n    json: {\n      ...item,\n      brain_decision_original: decision,\n      brain_decision: normalizedDecision,\n      brain_message_to_send: normalizedMessage,\n      brain_reason: normalizedReason,\n      brain_was_normalized: normalizedDecision !== decision,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        -816
+      ],
+      "id": "7ceef085-8bfb-4062-978d-dd911746a0bc",
+      "name": "Normalize Group Brain Decision V2"
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputItems = $input.all();\n\nreturn inputItems.map((input) => {\n  const item = input.json || {};\n\n  const noticeType = String(\n    item.notice_type ||\n    item.customer_notice_type ||\n    item.event_type ||\n    ''\n  ).trim();\n\n  // Luồng cũ của group Zalo thường có data/filter/threadId/uidFrom\n  const hasGroupZaloPayload =\n    Boolean(item.data) ||\n    Boolean(item.filter) ||\n    Boolean(item.threadId) ||\n    Boolean(item.uidFrom);\n\n  // Các event khách hàng / sales notice được workflow chính gọi sang\n  const salesNoticeTypes = new Set([\n    'new_customer_message',\n    'new_lead',\n    'customer_phone_captured',\n    'event_notice_report',\n\n    // khách muốn đặt lịch / workflow chính đã ghi nhận và confirm khách\n    'appointment_request_captured',\n    'booking_request_captured',\n\n    // lịch hẹn / tái khám / chăm sóc lại\n    'appointment_created',\n    'appointment_due',\n    'revisit_due',\n    'revisit_overdue',\n    'customer_needs_followup',\n    'appointment_revisit_request_captured',\n'revisit_request_captured',\n  ]);\n\n  const isSalesNotice = Boolean(noticeType) && salesNoticeTypes.has(noticeType);\n\n  let executorMode = 'unknown';\n\n  if (isSalesNotice) {\n    executorMode = 'sales_notice';\n  } else if (hasGroupZaloPayload) {\n    executorMode = 'group_action';\n  }\n\n  return {\n    json: {\n      ...item,\n      executor_mode: executorMode,\n      detected_notice_type: noticeType,\n    },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1264,
+        -288
+      ],
+      "id": "152bb133-ed94-41a1-98ae-4a5179e66e8c",
+      "name": "Detect Executor Input Mode V2"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "Switch - Executor Mode V2",
+                    "rightValue": "group_action",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "2a994839-51d6-4f41-828e-8a409ce0ba09"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "group_action"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f8702eb3-f380-45cd-bef7-10aba98bdad6",
+                    "leftValue": "={{ $json.executor_mode }}",
+                    "rightValue": "sales_notice",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "sales_notice"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        -1056,
+        -288
+      ],
+      "id": "59426eba-7f36-40bb-9eeb-76b13d9b87de",
+      "name": "Switch - Executor Mode V2"
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputItems = $input.all();\n\nfunction safeText(value, fallback = '') {\n  return String(value ?? fallback).trim();\n}\n\nfunction pickFirst(...values) {\n  for (const value of values) {\n    const text = safeText(value);\n    if (text) return text;\n  }\n  return '';\n}\n\nfunction normalizePhone(phone) {\n  return safeText(phone).replace(/\\s+/g, '');\n}\n\nfunction labelByNoticeType(type) {\n  const map = {\n    new_customer_message: '💬 KHÁCH VỪA NHẮN BOT',\n    new_lead: '🔥 LEAD MỚI',\n    customer_phone_captured: '☎️ KHÁCH ĐỂ LẠI SĐT',\n    event_notice_report: '📣 BÁO CÁO GỬI TIN SỰ KIỆN',\n\n    appointment_request_captured: '📅 KHÁCH MUỐN ĐẶT LỊCH',\n    booking_request_captured: '📅 KHÁCH MUỐN ĐẶT LỊCH',\n    appointment_created: '📅 KHÁCH ĐẶT LỊCH',\n    appointment_revisit_request_captured: '📅 KHÁCH MUỐN KHÁM + TÁI KHÁM',\nrevisit_request_captured: '🔁 KHÁCH MUỐN TÁI KHÁM',\n    appointment_due: '⏰ SẮP ĐẾN LỊCH HẸN',\n\n    revisit_due: '🔁 NHẮC TÁI KHÁM',\n    revisit_overdue: '⚠️ QUÁ HẠN TÁI KHÁM',\n\n    customer_needs_followup: '📌 CẦN CHĂM SÓC KHÁCH',\n  };\n\n  return map[type] || '📣 THÔNG BÁO KHÁCH HÀNG';\n}\n\nfunction buildFallbackSourceId(item) {\n  return pickFirst(\n    item.source_id,\n    item.event_id,\n    item.notice_id,\n    item.appointment_id,\n    item.booking_id,\n    item.revisit_id,\n    item.followup_id,\n    item.message_id,\n    item.data?.msgId,\n    item.data?.cliMsgId,\n    item.zalo_user_id,\n    item.thread_id,\n    item.customer_id\n  );\n}\n\nreturn inputItems.map((input) => {\n  const item = input.json || {};\n\n  const noticeType = pickFirst(\n    item.notice_type,\n    item.detected_notice_type,\n    item.customer_notice_type,\n    item.event_type\n  );\n\n  if (!noticeType) {\n    throw new Error('Thiếu notice_type để xác định loại thông báo sales.');\n  }\n\n  const sourceType = pickFirst(\n    item.source_type,\n    'customer_bot'\n  );\n\n  const sourceIdBase = buildFallbackSourceId(item);\n\n  const customerName = pickFirst(\n    item.customer_name,\n    item.display_name,\n    item.name,\n    item.customer?.name,\n    item.data?.dName,\n    'Khách Zalo'\n  );\n\n  const customerPhone = normalizePhone(pickFirst(\n    item.customer_phone,\n    item.phone,\n    item.customer?.phone,\n    item.lead_phone,\n    item.booking_phone\n  ));\n\n  const serviceName = pickFirst(\n    item.service_name,\n    item.service,\n    item.customer?.service,\n    item.need,\n    item.intent,\n    item.last_interested_product_name,\n    noticeType.includes('revisit') ? 'Tái khám / chăm sóc lại' : 'Đặt lịch khám'\n  );\n\n  const customerMessage = pickFirst(\n    item.customer_message,\n    item.latest_customer_message,\n    item.last_message,\n    item.message,\n    item.note,\n    item.original_customer_message,\n    item.data?.content\n  );\n\n  const appointmentTimeText = pickFirst(\n    item.appointment_time_text,\n    item.appointment_text,\n    item.booking_time_text,\n    item.requested_time_text\n  );\n\n  const revisitTimeText = pickFirst(\n    item.revisit_time_text,\n    item.revisit_text,\n    item.next_revisit_time_text,\n    item.next_revisit_text,\n    item.followup_time_text,\n    item.next_followup_text,\n    item.revisit_at,\n    item.next_revisit_at,\n    item.followup_at,\n    item.next_followup_at\n  );\n\n  const assignedStaffName = pickFirst(\n    item.assigned_staff_name,\n    item.staff_name,\n    item.sale_name,\n    item.consultant_name\n  );\n\n  const targetGroupThreadId = pickFirst(\n    item.sales_group_thread_id,\n    item.target_group_thread_id,\n    item.group_thread_id\n  );\n\n  if (!targetGroupThreadId) {\n    throw new Error('Thiếu sales_group_thread_id hoặc target_group_thread_id để gửi thông báo vào nhóm sales.');\n  }\n\n  const label = labelByNoticeType(noticeType);\n  if (noticeType === 'event_notice_report') {\n  const reportMessage = pickFirst(\n    item.report_message,\n    item.sales_notice_message,\n    item.message\n  );\n\n  const eventName = pickFirst(item.event_name, item.event?.name);\n  const reportKey = pickFirst(\n    item.report_key,\n    item.sales_notice_dedupe_key,\n    item.dedupe_key,\n    `${noticeType}:${item.event_id || sourceIdBase || Date.now()}`\n  );\n\n  const finalMessage = reportMessage || [\n    label,\n    '',\n    eventName ? `Sự kiện: ${eventName}` : '',\n    `Tổng số tin: ${Number(item.total_messages || 0)}`,\n    `Đã gửi thành công: ${Number(item.sent_count || 0)}`,\n    `Gửi lỗi: ${Number(item.failed_count || 0)}`,\n    `Đang chờ: ${Number(item.pending_count || 0)}`,\n    `Đang gửi: ${Number(item.sending_count || 0)}`\n  ].filter(Boolean).join('\\n');\n\n  const noticePayload = {\n    notice_type: noticeType,\n    source_type: sourceType,\n    source_id: sourceIdBase || item.event_id || reportKey,\n    dedupe_key: reportKey,\n\n    event_id: item.event_id || '',\n    event_name: eventName,\n    report_key: reportKey,\n\n    total_messages: Number(item.total_messages || 0),\n    sent_count: Number(item.sent_count || 0),\n    failed_count: Number(item.failed_count || 0),\n    pending_count: Number(item.pending_count || 0),\n    sending_count: Number(item.sending_count || 0),\n\n    target_group_thread_id: targetGroupThreadId,\n    report_message: finalMessage\n  };\n\n  return {\n    json: {\n      ...item,\n\n      sales_notice_type: noticeType,\n      sales_notice_label: label,\n\n      sales_notice_source_type: sourceType,\n      sales_notice_source_id: sourceIdBase || item.event_id || reportKey,\n      sales_notice_dedupe_key: reportKey,\n\n      sales_customer_name: '',\n      sales_customer_phone: '',\n      sales_service_name: eventName,\n      sales_customer_message: finalMessage,\n\n      sales_target_group_thread_id: targetGroupThreadId,\n      sales_notice_message: finalMessage,\n      sales_notice_urgency: 0,\n      sales_notice_payload: noticePayload,\n    },\n  };\n}\n\n  const reason = pickFirst(\n    item.sales_notice_reason,\n    item.notify_reason,\n    item.handoff_notify_reason\n  );\n\n  \n\n    const visitItems = Array.isArray(item.sales_visit_items)\n  ? item.sales_visit_items\n  : [];\n\nconst visitLines = visitItems.map((visit, index) => {\n  const label = safeText(visit.label || (visit.type === 'revisit' ? 'Tái khám' : 'Khám mới'));\n  const service = safeText(visit.service_name || '');\n  const time = safeText(visit.time_text || '');\n\n  return `${index + 1}. ${label}: ${service}${time ? ` — ${time}` : ''}`;\n});\n\nconst finalInstruction =\n  noticeType === 'revisit_overdue'\n    ? 'Sales ưu tiên kiểm tra và xử lý khách quá hạn.'\n    : noticeType.includes('revisit')\n      ? 'Sales kiểm tra lịch và liên hệ xác nhận tái khám.'\n      : 'Sales kiểm tra lịch trống và chốt lại với khách.';\n    const lines = [\n    label,\n    '',\n    customerName ? `Khách: ${customerName}` : '',\n    customerPhone ? `SĐT: ${customerPhone}` : '',\n    serviceName ? `Nhu cầu: ${serviceName}` : '',\n    appointmentTimeText ? `Thời gian khách mong muốn: ${appointmentTimeText}` : '',\n    revisitTimeText ? `Lịch tái khám/chăm sóc lại: ${revisitTimeText}` : '',\n    assignedStaffName ? `Phụ trách: ${assignedStaffName}` : '',\n    finalInstruction,\n  ].filter(Boolean);\n\n  const salesNoticeMessage = lines.join('\\n');\n\n  const urgentTypes = new Set([\n    'new_lead',\n    'customer_phone_captured',\n    'appointment_request_captured',\n    'booking_request_captured',\n    'appointment_due',\n    'revisit_due',\n    'revisit_overdue',\n  ]);\n\n  // Dedupe key ưu tiên dùng field workflow chính đã build.\n  // Nếu workflow chính chưa build, executor tự tạo lại.\n  const dedupeSourcePart = pickFirst(\n    item.sales_notice_dedupe_key,\n    item.dedupe_key,\n    [\n      noticeType,\n      sourceType,\n      sourceIdBase || customerPhone || customerName,\n      revisitTimeText || appointmentTimeText || customerMessage.slice(0, 80)\n    ].filter(Boolean).join(':')\n  );\n\n  const dedupeKey = dedupeSourcePart;\n\n  const noticePayload = {\n    notice_type: noticeType,\n    source_type: sourceType,\n    source_id: sourceIdBase,\n    dedupe_key: dedupeKey,\n    customer_name: customerName,\n    customer_phone: customerPhone,\n    service_name: serviceName,\n    customer_message: customerMessage,\n    appointment_time_text: appointmentTimeText,\n    revisit_time_text: revisitTimeText,\n    assigned_staff_name: assignedStaffName,\n    target_group_thread_id: targetGroupThreadId,\n    sales_notice_reason: reason,\n  };\n\n  return {\n    json: {\n      ...item,\n\n      sales_notice_type: noticeType,\n      sales_notice_label: label,\n\n      sales_notice_source_type: sourceType,\n      sales_notice_source_id: sourceIdBase,\n      sales_notice_dedupe_key: dedupeKey,\n\n      sales_customer_name: customerName,\n      sales_customer_phone: customerPhone,\n      sales_service_name: serviceName,\n      sales_customer_message: customerMessage,\n      sales_appointment_time_text: appointmentTimeText,\n      sales_revisit_time_text: revisitTimeText,\n      sales_assigned_staff_name: assignedStaffName,\n\n      sales_target_group_thread_id: targetGroupThreadId,\n      sales_notice_message: salesNoticeMessage,\n      sales_notice_urgency: urgentTypes.has(noticeType) ? 1 : 0,\n      sales_notice_payload: noticePayload,\n    },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -784,
+        32
+      ],
+      "id": "60bf65c1-7c75-4325-86ca-a4e5fd9d7dba",
+      "name": "Build Sales Notice Payload V2"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "useSession": true,
+        "connectToId": "629543157464202927",
+        "noticeUserId": "",
+        "threadType": 1,
+        "threadId": "={{ $('Build Sales Notice Payload V2').first().json.sales_target_group_thread_id }}",
+        "message": "={{ $('Build Sales Notice Payload V2').first().json.sales_notice_message }}",
+        "messageFormat": "plain",
+        "urgency": "={{ $('Build Sales Notice Payload V2').first().json.sales_notice_urgency }}",
+        "sendTypingEvent": true,
+        "attachmentType": "none",
+        "mentions": {},
+        "reaction": {},
+        "quote": {},
+        "styles": {},
+        "ttl": 0
+      },
+      "type": "n8n-nodes-ultimate.zalo",
+      "typeVersion": 1,
+      "position": [
+        -96,
+        48
+      ],
+      "id": "5460f11a-e74a-4324-9298-2e13b8820056",
+      "name": "Send Sales Notice To Zalo Group V2",
+      "credentials": {
+        "zaloApi": {
+          "id": "Hp39fG6k93dniOBT",
+          "name": "Gia Huy new"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.zl_sales_notices_v1 (\n  notice_type,\n  source_type,\n  source_id,\n  dedupe_key,\n  customer_name,\n  customer_phone,\n  service_name,\n  target_group_thread_id,\n  notice_payload,\n  zalo_message_id,\n  status,\n  sent_at\n)\nVALUES (\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_notice_type || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_notice_source_type || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_notice_source_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_notice_dedupe_key || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_customer_name || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_customer_phone || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_service_name || \"\").replace(/'/g, \"''\") }}',\n  '{{ String($('Build Sales Notice Payload V2').first().json.sales_target_group_thread_id || \"\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($('Build Sales Notice Payload V2').first().json.sales_notice_payload || {}).replace(/'/g, \"''\") }}'::jsonb,\n  '{{ String($json.sendMessageResponse?.message?.msgId || $json.message?.msgId || \"\").replace(/'/g, \"''\") }}',\n  'sent',\n  NOW()\n)\nRETURNING\n  id,\n  notice_type,\n  source_type,\n  source_id,\n  dedupe_key,\n  customer_name,\n  customer_phone,\n  status,\n  sent_at;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        176,
+        32
+      ],
+      "id": "493c52dc-c911-4353-aae3-37e8f1384611",
+      "name": "Log Sales Notice Sent V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  CASE WHEN EXISTS (\n    SELECT 1\n    FROM public.zl_sales_notices_v1\n    WHERE dedupe_key = '{{ String($json.sales_notice_dedupe_key || \"\").replace(/'/g, \"''\") }}'\n      AND target_group_thread_id = '{{ String($json.sales_target_group_thread_id || \"\").replace(/'/g, \"''\") }}'\n      AND status = 'sent'\n    LIMIT 1\n  )\n  THEN true ELSE false END AS already_sent,\n\n  '{{ String($json.sales_notice_type || \"\").replace(/'/g, \"''\") }}' AS sales_notice_type,\n  '{{ String($json.sales_notice_source_type || \"\").replace(/'/g, \"''\") }}' AS sales_notice_source_type,\n  '{{ String($json.sales_notice_source_id || \"\").replace(/'/g, \"''\") }}' AS sales_notice_source_id,\n  '{{ String($json.sales_notice_dedupe_key || \"\").replace(/'/g, \"''\") }}' AS sales_notice_dedupe_key,\n  '{{ String($json.sales_target_group_thread_id || \"\").replace(/'/g, \"''\") }}' AS sales_target_group_thread_id;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -576,
+        32
+      ],
+      "id": "0e12e55a-296e-4a80-812a-dbd89bd554c5",
+      "name": "Check Sales Notice Duplicate V2",
+      "credentials": {
+        "postgres": {
+          "id": "3dntBt1dkAIfchUT",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "dee5e6aa-47e7-441d-979e-81f786231d53",
+              "leftValue": "={{ $json.already_sent }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -368,
+        32
+      ],
+      "id": "b78d786b-125b-4c0f-a6e6-e61f0d5efc8a",
+      "name": "IF - Sales Notice Already Sent V2"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -144,
+        -144
+      ],
+      "id": "2e2952dd-3f96-4698-aba1-79bdc7fed38d",
+      "name": "Stop - Sales Notice Already Sent V2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Group Bot Action Executor V1": {
+      "main": [
+        [
+          {
+            "node": "Detect Executor Input Mode V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Group Input Context V2": {
+      "main": [
+        [
+          {
+            "node": "IF - Should Wake Group Bot V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Should Wake Group Bot V2": {
+      "main": [
+        [
+          {
+            "node": "Load Group Security Context V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop - Group Bot Not Called V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Group Security Context V2": {
+      "main": [
+        [
+          {
+            "node": "Build Group Permission Gate V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Group Permission Gate V2": {
+      "main": [
+        [
+          {
+            "node": "IF - Group Bot Allowed V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Group Bot Allowed V2": {
+      "main": [
+        [
+          {
+            "node": "Load Group Action Context V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop - Group Bot Permission Denied V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Group Action Context V2": {
+      "main": [
+        [
+          {
+            "node": "Build Group Action Brain Prompt V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Group Action Brain Prompt V2": {
+      "main": [
+        [
+          {
+            "node": "AI Group Action Brain V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Group Action Brain V2": {
+      "main": [
+        [
+          {
+            "node": "Parse Group Action Brain Output V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Group Action Brain Output V2": {
+      "main": [
+        [
+          {
+            "node": "Normalize Group Brain Decision V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Pending Action V2": {
+      "main": [
+        [
+          {
+            "node": "Send Pending Confirmation V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Pending Confirmation V2": {
+      "main": [
+        [
+          {
+            "node": "Mark Pending Confirmation Message ID V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - Brain Decision V2": {
+      "main": [
+        [
+          {
+            "node": "Save Pending Action V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Pending Clarification V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Pending Action V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Action Confirmed V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Action Rejected V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        [
+          {
+            "node": "Send Basic Answer V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Unsupported Request V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Pending Clarification V2": {
+      "main": [
+        [
+          {
+            "node": "Send Pending Clarification V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Pending Clarification V2": {
+      "main": [
+        [
+          {
+            "node": "Mark Pending Clarification Message ID V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Pending Action V2": {
+      "main": [
+        [
+          {
+            "node": "IF - Updated Pending Still Needs Clarification V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Action Confirmed V2": {
+      "main": [
+        [
+          {
+            "node": "Switch - Bot Action Type V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Poll Payload V2": {
+      "main": [
+        [
+          {
+            "node": "Poll - Create V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Action Executed V2": {
+      "main": [
+        [
+          {
+            "node": "Send Action Success Reply V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - Bot Action Type V2": {
+      "main": [
+        [
+          {
+            "node": "Build Poll Payload V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Reminder Payload V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Action Rejected V2": {
+      "main": [
+        [
+          {
+            "node": "Send Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Updated Pending Still Needs Clarification V2": {
+      "main": [
+        [
+          {
+            "node": "Send Updated Clarification V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Updated Confirmation V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Updated Confirmation V2": {
+      "main": [
+        [
+          {
+            "node": "Mark Updated Pending Message ID V",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Updated Clarification V2": {
+      "main": [
+        [
+          {
+            "node": "Mark Updated Pending Message ID V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Group Action Brain V2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll - Create V2": {
+      "main": [
+        [
+          {
+            "node": "Mark Action Executed V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Reminder Payload V2": {
+      "main": [
+        [
+          {
+            "node": "Save Group Reminder V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Group Reminder V2": {
+      "main": [
+        [
+          {
+            "node": "Mark Reminder Action Executed V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Reminder Action Executed V2": {
+      "main": [
+        [
+          {
+            "node": "Send Reminder Created Reply V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Group Brain Decision V2": {
+      "main": [
+        [
+          {
+            "node": "Switch - Brain Decision V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect Executor Input Mode V2": {
+      "main": [
+        [
+          {
+            "node": "Switch - Executor Mode V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - Executor Mode V2": {
+      "main": [
+        [
+          {
+            "node": "Build Group Input Context V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Sales Notice Payload V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Sales Notice Payload V2": {
+      "main": [
+        [
+          {
+            "node": "Check Sales Notice Duplicate V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Sales Notice To Zalo Group V2": {
+      "main": [
+        [
+          {
+            "node": "Log Sales Notice Sent V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Sales Notice Duplicate V2": {
+      "main": [
+        [
+          {
+            "node": "IF - Sales Notice Already Sent V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Sales Notice Already Sent V2": {
+      "main": [
+        [
+          {
+            "node": "Stop - Sales Notice Already Sent V2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Sales Notice To Zalo Group V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "270756d9-7173-46b8-bc63-d5f57b8fee69",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0773f4ee5364e3e49d324f763a894f93039b2a57be3700bc20fc5b2bc3b45416"
+  },
+  "id": "GDOyuZrpQC7LdZb5",
+  "tags": [
+    {
+      "updatedAt": "2026-05-21T09:22:17.175Z",
+      "createdAt": "2026-05-21T09:22:17.175Z",
+      "id": "sC6VHaaZrqv6UIzO",
+      "name": "Bản chuẩn"
+    },
+    {
+      "updatedAt": "2026-05-30T14:41:25.430Z",
+      "createdAt": "2026-05-30T14:41:25.430Z",
+      "id": "Z8YfPmgFD9akNJNQ",
+      "name": "ĐANG TEST"
+    }
+  ]
+}
